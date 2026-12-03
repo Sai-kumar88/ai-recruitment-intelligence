@@ -1,0 +1,26 @@
+# Secrets & local environment
+.env
+*.env.local
+
+# Virtual environments (Vercel installs from requirements.txt)
+.venv/
+venv/
+env/
+
+# Python & test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Tests & local tooling
+tests/
+.git/
+.github/
+.vscode/
+.idea/
+.vercel/
+*.log
+

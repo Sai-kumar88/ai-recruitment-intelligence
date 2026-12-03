@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Work Description Generator</title>
+  <link rel="stylesheet" href="/static/styles.css?v=15" />
+</head>
+<body>
+  <main class="page-center">
+    <section class="card-box" aria-labelledby="app-title">
+      <div class="card-head">
+        <h1 id="app-title">Work Description</h1>
+        <a class="docs-link" href="/docs" target="_blank" rel="noopener noreferrer">Swagger</a>
+      </div>
+
+      <div class="input-row">
+        <div class="field">
+          <label for="department">Department</label>
+          <input id="department" type="text" placeholder="e.g., Software" maxlength="120" />
+        </div>
+        <div class="field">
+          <label for="role">Role</label>
+          <input id="role" type="text" placeholder="e.g., .NET Developer" maxlength="150" />
+        </div>
+      </div>
+
+      <div class="input-row">
+        <div class="field">
+          <label for="experience">Experience <span class="opt">(optional)</span></label>
+          <input id="experience" type="text" placeholder="e.g., 3 years" maxlength="100" />
+        </div>
+        <div class="field">
+          <label for="content">Extra Details <span class="opt">(optional)</span></label>
+          <input id="content" type="text" placeholder="Optional duties or focus" maxlength="4000" />
+        </div>
+      </div>
+
+      <div class="input-row">
+        <div class="field">
+          <label for="actionSelect">Action</label>
+          <select id="actionSelect">
+            <option value="generate" selected>Generate</option>
+            <option value="regenerate">Regenerate</option>
+            <option value="elaborate">Elaborate</option>
+            <option value="improve">Improve</option>
+            <option value="custom_instructions">Custom Instructions</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="targetSelect">Field</label>
+          <select id="targetSelect">
+            <option value="both" selected>Both</option>
+            <option value="nature_of_work">Nature of Work</option>
+            <option value="scope_of_work">Scope of Work</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="customRow" class="field" hidden>
+        <label for="customInstructions">Custom Instructions</label>
+        <input
+          id="customInstructions"
+          type="text"
+          placeholder="Enter extra instructions (will run when you click Generate)..."
+          maxlength="2000"
+        />
+      </div>
+
+      <button type="button" id="generateBtn" class="btn btn-primary btn-full">Generate</button>
+
+      <div id="statusBox" class="status-box" hidden></div>
+
+      <div class="output-group">
+        <div class="output-head">
+          <label for="natureOfWork">Nature of Work</label>
+          <button type="button" class="btn-link copy-btn" data-copy="natureOfWork">Copy</button>
+        </div>
+        <textarea id="natureOfWork" rows="4" placeholder="Nature of Work will appear here..."></textarea>
+      </div>
+
+      <div class="output-group">
+        <div class="output-head">
+          <label for="scopeOfWork">Scope of Work</label>
+          <button type="button" class="btn-link copy-btn" data-copy="scopeOfWork">Copy</button>
+        </div>
+        <textarea id="scopeOfWork" rows="5" placeholder="Scope of Work will appear here..."></textarea>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js?v=15"></script>
+</body>
+</html>
