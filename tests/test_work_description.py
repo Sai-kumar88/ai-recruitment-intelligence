@@ -666,13 +666,22 @@ def test_default_app_port_is_8033() -> None:
 
 
 def test_vercel_entrypoint_and_lazy_http_client() -> None:
-    from api.index import app as vercel_app
+    from api.index import app as vercel_asgi_app
+    from app.main import app as fastapi_app
 
     # Simulate serverless invocation where ASGI lifespan was not run beforehand.
-    if hasattr(vercel_app.state, "http_client"):
-        delattr(vercel_app.state, "http_client")
+    if hasattr(fastapi_app.state, "http_client"):
+        delattr(fastapi_app.state, "http_client")
 
-    client = TestClient(vercel_app)
+    client = TestClient(vercel_asgi_app)
+    root_resp = client.get("/")
+    assert root_resp.status_code == 200
+    assert "Work Description Generator" in root_resp.text
+
+    rewritten_root_resp = client.get("/api/index")
+    assert rewritten_root_resp.status_code == 200
+    assert "Work Description Generator" in rewritten_root_resp.text
+
     health_resp = client.get("/health")
     assert health_resp.status_code == 200
     assert health_resp.json()["status"] == "ok"
@@ -684,4 +693,4 @@ def test_vercel_entrypoint_and_lazy_http_client() -> None:
     )
     assert post_resp.status_code == 200
     assert post_resp.json()["status"] == "needs_more_info"
-    assert hasattr(vercel_app.state, "http_client")
+    assert hasattr(fastapi_app.state, "http_client")

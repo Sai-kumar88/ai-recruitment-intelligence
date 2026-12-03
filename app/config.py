@@ -48,7 +48,7 @@ class Settings(BaseSettings):
 
     app_name: str = Field(default="Recruitment AI Work Description Service")
     app_env: str = Field(default="development")
-    app_host: str = Field(default="0.0.0.0")
+    app_host: str = Field(default="127.0.0.1")
     app_port: int = Field(default=8033, ge=1, le=65535)
     log_level: str = Field(default="INFO")
 
