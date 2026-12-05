@@ -4,10 +4,12 @@ FastAPI service and compact web UI for generating and refining **Nature of Work*
 
 ## Features
 
-- **Minimal Inputs:** Provide `department`, `role`, and optional `experience` / `content`.
+- **Minimal Inputs:** Provide only `department` and `designation` to generate both **Nature of Work** and **Scope of Work**.
 - **Single or Both Fields:** Choose `both`, `nature_of_work`, or `scope_of_work` without modifying the unselected field.
+- **Add Info / Modify Dropdown:** Use `add_info_to` (`none`, `nature_of_work`, `scope_of_work`, `both`) with `additional_information` to update and modify specific sections cleanly.
 - **Five AI Actions:** `generate`, `regenerate`, `elaborate`, `improve`, and `custom_instructions`.
-- **Clean Swagger Docs:** Interactive `action` and `target_field` dropdowns at `/docs`.
+- **Recruitment-Only Cross-Check:** Verifies every request before generation and rejects non-recruitment questions with a clear message instead of answering unrelated topics.
+- **Clean Swagger Docs:** Interactive `action`, `target_field`, and `add_info_to` dropdowns at `/docs`.
 - **CORS Enabled:** Configurable via `CORS_ALLOWED_ORIGINS`.
 
 ## Local Setup & Run
@@ -25,15 +27,13 @@ python -m app.main
 
 Open `http://127.0.0.1:8033/` for the compact UI or `http://127.0.0.1:8033/docs` for Swagger.
 
-## Example Request (`POST /api/v1/work-descriptions`)
+## Example Request (`POST /api/v1/work-descriptions?action=generate&target_field=both&add_info_to=none`)
 
 ```json
 {
-  "action": "generate",
-  "target_field": "both",
   "job_details": {
     "department": "Software",
-    "role": ".NET Developer"
+    "designation": ".NET Developer"
   }
 }
 ```

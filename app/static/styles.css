@@ -16,6 +16,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -72,6 +76,10 @@ body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+
+.input-row-3 {
+  grid-template-columns: repeat(3, 1fr);
 }
 
 .field {
@@ -193,7 +201,7 @@ textarea {
 
 @media (max-width: 540px) {
   .input-row,
-  .btn-row {
-    grid-template-columns: 1fr 1fr;
+  .input-row-3 {
+    grid-template-columns: 1fr;
   }
 }

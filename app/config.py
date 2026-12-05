@@ -57,8 +57,10 @@ class Settings(BaseSettings):
     nvidia_model_name: str = Field(default="nvidia/nemotron-3.5-lightning-30b-a3b")
     nvidia_timeout_seconds: float = Field(default=45.0, gt=0.0, le=120.0)
     nvidia_max_tokens: int = Field(default=2048, ge=128, le=4096)
+    nvidia_scope_check_max_tokens: int = Field(default=160, ge=64, le=512)
     nvidia_temperature: float = Field(default=0.35, ge=0.0, le=1.0)
     nvidia_enable_thinking: bool = Field(default=False)
+    recruitment_scope_check_enabled: bool = Field(default=True)
     cors_allowed_origins: str = Field(default="*")
 
     def get_cors_origins(self) -> list[str]:

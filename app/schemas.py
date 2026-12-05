@@ -3,7 +3,7 @@
 from enum import Enum
 from typing import Optional
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 
@@ -33,43 +33,37 @@ class TargetField(str, Enum):
     BOTH = "both"
 
 
+class AddInfoTarget(str, Enum):
+    """Optional dropdown to add extra information and modify Nature/Scope of Work."""
+
+    NONE = "none"
+    NATURE_OF_WORK = "nature_of_work"
+    SCOPE_OF_WORK = "scope_of_work"
+    BOTH = "both"
+
+
 class ResponseStatus(str, Enum):
     """Outcome status of a work description AI request."""
 
     SUCCESS = "success"
     NEEDS_MORE_INFO = "needs_more_info"
+    OUT_OF_SCOPE = "out_of_scope"
 
 
 class JobDetails(BaseModel):
-    """Minimal role details provided by the user (experience is optional)."""
-
-    model_config = ConfigDict(populate_by_name=True)
+    """Department and designation provided by the user."""
 
     department: Optional[str] = Field(default=None, max_length=120)
-    role: Optional[str] = Field(
-        default=None,
-        max_length=150,
-        validation_alias=AliasChoices("role", "job_title"),
-    )
-    experience: Optional[str] = Field(
-        default=None,
-        max_length=100,
-        validation_alias=AliasChoices("experience", "experience_level"),
-    )
-    content: Optional[str] = Field(
-        default=None,
-        max_length=4000,
-        validation_alias=AliasChoices("content", "job_summary"),
-    )
+    designation: Optional[str] = Field(default=None, max_length=150)
 
-    @field_validator("department", "role", "experience", "content")
+    @field_validator("department", "designation")
     @classmethod
     def clean_fields(cls, value: Optional[str]) -> Optional[str]:
         return _clean_optional_text(value)
 
     def has_any_role_input(self) -> bool:
-        """Return True if at least one of department, role, or content is provided."""
-        return any([bool(self.department), bool(self.role), bool(self.content)])
+        """Return True if at least one of department or designation is provided."""
+        return bool(self.department or self.designation)
 
 
 class ExistingContent(BaseModel):
@@ -85,35 +79,45 @@ class ExistingContent(BaseModel):
 
 
 class WorkDescriptionBody(BaseModel):
-    """Swagger request body with job details, optional existing draft, and custom instructions."""
+    """Swagger request body with department/designation, optional draft, and additional info."""
 
     job_details: JobDetails
     existing_content: ExistingContent = Field(default_factory=ExistingContent)
-    custom_instructions: Optional[str] = Field(default=None, max_length=2000)
+    additional_information: Optional[str] = Field(default=None, max_length=2000)
     action: SkipJsonSchema[Optional[AIAction]] = None
     target_field: SkipJsonSchema[Optional[TargetField]] = None
+    add_info_to: SkipJsonSchema[Optional[AddInfoTarget]] = None
+    custom_instructions: SkipJsonSchema[Optional[str]] = None
+
+    @field_validator("additional_information", "custom_instructions")
+    @classmethod
+    def clean_notes(cls, value: Optional[str]) -> Optional[str]:
+        return _clean_optional_text(value)
 
 
 class WorkDescriptionRequest(BaseModel):
-    """Request payload for generating or updating Nature/Scope of Work."""
+    """Validated request payload for generating or modifying Nature/Scope of Work."""
 
     action: AIAction
     target_field: TargetField = Field(default=TargetField.BOTH)
+    add_info_to: AddInfoTarget = Field(default=AddInfoTarget.NONE)
     job_details: JobDetails
     existing_content: ExistingContent = Field(default_factory=ExistingContent)
-    custom_instructions: Optional[str] = Field(default=None, max_length=2000)
+    additional_information: Optional[str] = Field(default=None, max_length=2000)
 
-    @field_validator("custom_instructions")
+    @field_validator("additional_information")
     @classmethod
-    def clean_instructions(cls, value: Optional[str]) -> Optional[str]:
+    def clean_additional_info(cls, value: Optional[str]) -> Optional[str]:
         return _clean_optional_text(value)
 
     @model_validator(mode="after")
     def validate_action_requirements(self) -> "WorkDescriptionRequest":
-        if self.action == AIAction.REGENERATE and self.target_field == TargetField.BOTH:
-            raise ValueError(
-                "Please select either 'nature_of_work' or 'scope_of_work' as target_field for regenerate."
-            )
+        if self.add_info_to != AddInfoTarget.NONE:
+            if not self.additional_information or len(self.additional_information) < 3:
+                raise ValueError(
+                    "additional_information must be provided (at least 3 characters) when add_info_to is selected."
+                )
+            return self
 
         if self.action in (AIAction.ELABORATE, AIAction.IMPROVE):
             missing_targets = self._missing_existing_targets()
@@ -124,12 +128,24 @@ class WorkDescriptionRequest(BaseModel):
                 )
 
         if self.action == AIAction.CUSTOM_INSTRUCTIONS:
-            if not self.custom_instructions or len(self.custom_instructions) < 3:
+            if not self.additional_information or len(self.additional_information) < 3:
                 raise ValueError(
-                    "custom_instructions must be provided with at least 3 characters for 'custom_instructions' action."
+                    "additional_information must be provided with at least 3 characters for 'custom_instructions' action."
                 )
 
         return self
+
+    def effective_target_field(self) -> TargetField:
+        """Return the field to update, prioritizing add_info_to when selected."""
+        if self.add_info_to != AddInfoTarget.NONE:
+            return TargetField(self.add_info_to.value)
+        return self.target_field
+
+    def effective_action(self) -> AIAction:
+        """Return the AI action, switching to custom_instructions when add_info_to is selected."""
+        if self.add_info_to != AddInfoTarget.NONE:
+            return AIAction.CUSTOM_INSTRUCTIONS
+        return self.action
 
     def _missing_existing_targets(self) -> list[str]:
         missing: list[str] = []

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Work Description Generator</title>
-  <link rel="stylesheet" href="/static/styles.css?v=15" />
+  <link rel="stylesheet" href="/static/styles.css?v=21" />
 </head>
 <body>
   <main class="page-center">
@@ -20,23 +20,12 @@
           <input id="department" type="text" placeholder="e.g., Software" maxlength="120" />
         </div>
         <div class="field">
-          <label for="role">Role</label>
-          <input id="role" type="text" placeholder="e.g., .NET Developer" maxlength="150" />
+          <label for="designation">Designation</label>
+          <input id="designation" type="text" placeholder="e.g., .NET Developer" maxlength="150" />
         </div>
       </div>
 
-      <div class="input-row">
-        <div class="field">
-          <label for="experience">Experience <span class="opt">(optional)</span></label>
-          <input id="experience" type="text" placeholder="e.g., 3 years" maxlength="100" />
-        </div>
-        <div class="field">
-          <label for="content">Extra Details <span class="opt">(optional)</span></label>
-          <input id="content" type="text" placeholder="Optional duties or focus" maxlength="4000" />
-        </div>
-      </div>
-
-      <div class="input-row">
+      <div class="input-row input-row-3">
         <div class="field">
           <label for="actionSelect">Action</label>
           <select id="actionSelect">
@@ -55,14 +44,23 @@
             <option value="scope_of_work">Scope of Work</option>
           </select>
         </div>
+        <div class="field">
+          <label for="addInfoSelect">Add More Info</label>
+          <select id="addInfoSelect">
+            <option value="none" selected>None</option>
+            <option value="nature_of_work">In Nature of Work</option>
+            <option value="scope_of_work">In Scope of Work</option>
+            <option value="both">In Both</option>
+          </select>
+        </div>
       </div>
 
-      <div id="customRow" class="field" hidden>
-        <label for="customInstructions">Custom Instructions</label>
+      <div id="additionalInfoRow" class="field" hidden>
+        <label for="additionalInformation">Additional Information to Add / Modify</label>
         <input
-          id="customInstructions"
+          id="additionalInformation"
           type="text"
-          placeholder="Enter extra instructions (will run when you click Generate)..."
+          placeholder="Tell what extra info to add or modify (runs when you click Generate)..."
           maxlength="2000"
         />
       </div>
@@ -89,6 +87,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=21"></script>
 </body>
 </html>

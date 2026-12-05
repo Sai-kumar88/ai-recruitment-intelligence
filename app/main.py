@@ -136,10 +136,21 @@ def create_app() -> FastAPI:
     if _STATIC_DIR.is_dir():
         application.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
+    @application.middleware("http")
+    async def disable_ui_asset_caching(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+        return response
+
     @application.get("/", include_in_schema=False)
     async def root() -> FileResponse:
         """Serve the Recruitment AI Work Description frontend UI."""
-        return FileResponse(_STATIC_DIR / "index.html")
+        return FileResponse(
+            _STATIC_DIR / "index.html",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
 
     @application.get("/health", tags=["Health"])
     async def health_check() -> dict[str, str]:

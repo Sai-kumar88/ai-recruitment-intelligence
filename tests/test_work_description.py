@@ -11,12 +11,21 @@ from pydantic import SecretStr
 from app.config import SensitiveDataFilter, Settings, get_settings
 from app.main import create_app
 from app.routes.work_description import get_http_client
-from app.schemas import AIAction, JobDetails, TargetField, WorkDescriptionRequest
+from app.schemas import (
+    AIAction,
+    AddInfoTarget,
+    JobDetails,
+    TargetField,
+    WorkDescriptionRequest,
+)
 from app.services.ai_generator import deduplicate_work_descriptions
 from app.services.prompt_builder import PromptBuilder
 
 
-def _make_settings(api_key: str = "nvapi-test-secret-key") -> Settings:
+def _make_settings(
+    api_key: str = "nvapi-test-secret-key",
+    recruitment_scope_check_enabled: bool = False,
+) -> Settings:
     return Settings(
         nvidia_api_key=SecretStr(api_key) if api_key else None,
         nvidia_api_base_url="https://integrate.api.nvidia.com/v1",
@@ -24,15 +33,14 @@ def _make_settings(api_key: str = "nvapi-test-secret-key") -> Settings:
         nvidia_timeout_seconds=10.0,
         nvidia_max_tokens=2048,
         nvidia_temperature=0.35,
+        recruitment_scope_check_enabled=recruitment_scope_check_enabled,
     )
 
 
 def _sample_job_details() -> dict[str, Any]:
     return {
         "department": "Software",
-        "role": "Backend Engineer",
-        "experience": "3 years",
-        "content": "Builds REST APIs in Python and maintains SQL databases.",
+        "designation": "Backend Engineer",
     }
 
 
@@ -114,7 +122,7 @@ def test_generate_both_fields_success() -> None:
     assert captured[0]["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
 
 
-def test_generate_with_only_department_and_role_no_experience() -> None:
+def test_generate_with_only_department_and_designation() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return _nvidia_ok_response(
             {
@@ -135,7 +143,7 @@ def test_generate_with_only_department_and_role_no_experience() -> None:
                 "target_field": "both",
                 "job_details": {
                     "department": "Software",
-                    "role": ".NET Developer",
+                    "designation": ".NET Developer",
                 },
             },
         )
@@ -169,7 +177,7 @@ def test_generate_single_field_only_leaves_other_none() -> None:
             json={
                 "action": "generate",
                 "target_field": "nature_of_work",
-                "job_details": {"department": "Software", "role": "Team Lead"},
+                "job_details": {"department": "Software", "designation": "Team Lead"},
             },
         )
 
@@ -216,8 +224,19 @@ def test_regenerate_selected_field_preserves_other_field() -> None:
     assert old_nature in captured[0]["messages"][1]["content"]
 
 
-def test_regenerate_rejects_target_both() -> None:
-    client, _ = _build_test_client(lambda _: httpx.Response(200))
+def test_regenerate_both_fields_success() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _nvidia_ok_response(
+            {
+                "status": "success",
+                "nature_of_work": "Builds scalable backend services and APIs in Python.",
+                "scope_of_work": "- Architect REST endpoints.\n- Optimize SQL database performance.",
+                "missing_details": [],
+                "message": "Regenerated both fields.",
+            }
+        )
+
+    client, _ = _build_test_client(handler)
     with client:
         resp = client.post(
             "/api/v1/work-descriptions",
@@ -225,11 +244,20 @@ def test_regenerate_rejects_target_both() -> None:
                 "action": "regenerate",
                 "target_field": "both",
                 "job_details": _sample_job_details(),
+                "existing_content": {
+                    "nature_of_work": "Old nature summary.",
+                    "scope_of_work": "- Old scope point.",
+                },
             },
         )
 
-    assert resp.status_code == 422
-    assert resp.json()["code"] == "validation_error"
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "success"
+    assert body["action"] == "regenerate"
+    assert body["target_field"] == "both"
+    assert "scalable backend services" in body["nature_of_work"]
+    assert "Architect REST endpoints" in body["scope_of_work"]
 
 
 def test_elaborate_expands_scope_and_preserves_nature() -> None:
@@ -348,7 +376,7 @@ def test_custom_instructions_applied_without_touching_other_field() -> None:
                 "target_field": "scope_of_work",
                 "job_details": _sample_job_details(),
                 "existing_content": {"nature_of_work": untouched_nature},
-                "custom_instructions": "Keep points short and clear.",
+                "additional_information": "Keep points short and clear.",
             },
         )
 
@@ -356,6 +384,48 @@ def test_custom_instructions_applied_without_touching_other_field() -> None:
     body = resp.json()
     assert body["nature_of_work"] == untouched_nature
     assert "Keep points short and clear." in captured[0]["messages"][1]["content"]
+
+
+def test_add_info_to_dropdown_modifies_selected_field_only() -> None:
+    untouched_nature = "Develops backend APIs in Software."
+    existing_scope = "- Build C# APIs.\n- Maintain SQL Server tables."
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _nvidia_ok_response(
+            {
+                "status": "success",
+                "nature_of_work": None,
+                "scope_of_work": (
+                    "- Build C# APIs.\n"
+                    "- Maintain SQL Server tables.\n"
+                    "- Write automated unit tests and handle deployments."
+                ),
+                "missing_details": [],
+                "message": "Added information to Scope of Work.",
+            }
+        )
+
+    client, captured = _build_test_client(handler)
+    with client:
+        resp = client.post(
+            "/api/v1/work-descriptions?add_info_to=scope_of_work",
+            json={
+                "job_details": {"department": "Software", "designation": ".NET Developer"},
+                "existing_content": {
+                    "nature_of_work": untouched_nature,
+                    "scope_of_work": existing_scope,
+                },
+                "additional_information": "Add unit testing and deployment support.",
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["action"] == AIAction.CUSTOM_INSTRUCTIONS.value
+    assert body["target_field"] == TargetField.SCOPE_OF_WORK.value
+    assert body["nature_of_work"] == untouched_nature
+    assert "deployment" in body["scope_of_work"]
+    assert "Add unit testing and deployment support." in captured[0]["messages"][1]["content"]
 
 
 def test_custom_instructions_requires_non_empty_instructions() -> None:
@@ -367,11 +437,68 @@ def test_custom_instructions_requires_non_empty_instructions() -> None:
                 "action": "custom_instructions",
                 "target_field": "scope_of_work",
                 "job_details": _sample_job_details(),
-                "custom_instructions": "   ",
+                "additional_information": "   ",
             },
         )
 
     assert resp.status_code == 422
+
+
+def test_other_only_without_details_returns_needs_more_info() -> None:
+    called = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return _nvidia_ok_response({})
+
+    client, _ = _build_test_client(handler)
+    with client:
+        resp = client.post(
+            "/api/v1/work-descriptions",
+            json={
+                "action": "generate",
+                "target_field": "both",
+                "job_details": {"department": "Other"},
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "needs_more_info"
+    assert "Other" in body["message"]
+    assert called is False
+
+
+def test_other_with_grammar_notes_and_improve_without_dept_succeed() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _nvidia_ok_response(
+            {
+                "status": "success",
+                "nature_of_work": "Manages client communications and prepares daily Excel reports.",
+                "scope_of_work": "- Handle daily client calls professionally.\n- Maintain Excel trackers.",
+                "missing_details": [],
+                "message": "Corrected grammar and generated descriptions.",
+            }
+        )
+
+    client, captured = _build_test_client(handler)
+    with client:
+        resp = client.post(
+            "/api/v1/work-descriptions",
+            json={
+                "action": "generate",
+                "target_field": "both",
+                "job_details": {"department": "Other", "designation": "Other"},
+                "additional_information": "the candidate having good skill in excel and handling client call daily basis",
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "success"
+    assert "Excel" in body["nature_of_work"]
+    assert "the candidate having good skill" in captured[0]["messages"][1]["content"]
 
 
 def test_empty_job_details_returns_needs_more_info_without_ai_call() -> None:
@@ -399,7 +526,7 @@ def test_empty_job_details_returns_needs_more_info_without_ai_call() -> None:
     assert called is False
 
 
-def test_retries_if_model_asks_questions_when_department_and_role_given() -> None:
+def test_retries_if_model_asks_questions_when_department_and_designation_given() -> None:
     attempts = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -432,7 +559,7 @@ def test_retries_if_model_asks_questions_when_department_and_role_given() -> Non
             json={
                 "action": "generate",
                 "target_field": "both",
-                "job_details": {"department": "Software", "role": ".NET Developer"},
+                "job_details": {"department": "Software", "designation": ".NET Developer"},
             },
         )
 
@@ -538,10 +665,231 @@ def test_root_endpoint_serves_compact_frontend_and_static_assets() -> None:
         js_resp = client.get("/static/app.js")
 
     assert index_resp.status_code == 200
+    assert "no-store" in index_resp.headers.get("cache-control", "")
     assert "text/html" in index_resp.headers["content-type"]
     assert "Work Description Generator" in index_resp.text
+    assert 'id="department"' in index_resp.text
+    assert 'id="designation"' in index_resp.text
+    assert 'id="addInfoSelect"' in index_resp.text
+    assert 'id="role"' not in index_resp.text
+    assert 'id="experience"' not in index_resp.text
     assert css_resp.status_code == 200
+    assert "[hidden]" in css_resp.text
     assert js_resp.status_code == 200
+    assert "no-store" in js_resp.headers.get("cache-control", "")
+    assert "out_of_scope" in js_resp.text
+    assert "Select either" not in js_resp.text
+
+
+def test_all_actions_and_target_field_combinations_work() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _nvidia_ok_response(
+            {
+                "status": "success",
+                "nature_of_work": "Builds scalable software services in the Software department.",
+                "scope_of_work": "- Design REST APIs.\n- Write automated tests.",
+                "missing_details": [],
+                "message": "Action completed successfully.",
+            }
+        )
+
+    client, _ = _build_test_client(handler)
+    existing = {
+        "nature_of_work": "Initial nature summary.",
+        "scope_of_work": "- Initial scope bullet.",
+    }
+    with client:
+        for action in ("generate", "regenerate", "elaborate", "improve", "custom_instructions"):
+            for target in ("both", "nature_of_work", "scope_of_work"):
+                payload: dict[str, Any] = {
+                    "action": action,
+                    "target_field": target,
+                    "job_details": _sample_job_details(),
+                    "existing_content": existing,
+                }
+                if action == "custom_instructions":
+                    payload["additional_information"] = "Make the descriptions crisp and clear."
+                resp = client.post("/api/v1/work-descriptions", json=payload)
+                assert resp.status_code == 200, f"{action}+{target}: {resp.text}"
+                assert resp.json()["status"] == "success"
+
+        for add_target in ("nature_of_work", "scope_of_work", "both"):
+            resp = client.post(
+                "/api/v1/work-descriptions",
+                json={
+                    "action": "generate",
+                    "target_field": "both",
+                    "add_info_to": add_target,
+                    "job_details": _sample_job_details(),
+                    "existing_content": existing,
+                    "additional_information": "Include CI/CD deployment duties.",
+                },
+            )
+            assert resp.status_code == 200, f"add_info_to={add_target}: {resp.text}"
+            assert resp.json()["status"] == "success"
+
+
+def test_cross_check_allows_recruitment_and_then_generates() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        calls.append(body)
+        if len(calls) == 1:
+            return _nvidia_ok_response(
+                {
+                    "is_recruitment_related": True,
+                    "message": "Valid recruitment request.",
+                }
+            )
+        return _nvidia_ok_response(
+            {
+                "status": "success",
+                "nature_of_work": "Builds .NET applications in the Software department.",
+                "scope_of_work": "- Write C# REST APIs.\n- Maintain SQL Server databases.",
+                "missing_details": [],
+                "message": "Generated successfully.",
+            }
+        )
+
+    client, _ = _build_test_client(
+        handler,
+        settings=_make_settings(recruitment_scope_check_enabled=True),
+    )
+    with client:
+        resp = client.post(
+            "/api/v1/work-descriptions",
+            json={
+                "action": "generate",
+                "target_field": "both",
+                "job_details": {"department": "Software", "designation": ".NET Developer"},
+            },
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "success"
+    assert len(calls) == 2
+    assert calls[0]["temperature"] == 0.0
+    assert calls[0]["max_tokens"] == 160
+    assert ".NET" in data["nature_of_work"]
+
+
+def test_cross_check_blocks_non_recruitment_questions_before_generation() -> None:
+    refusal = (
+        "This assistant is dedicated exclusively to recruitment job descriptions. "
+        "Please enter a valid Department and Designation to generate Nature of Work and Scope of Work."
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _nvidia_ok_response(
+            {
+                "is_recruitment_related": False,
+                "message": refusal,
+            }
+        )
+
+    client, captured = _build_test_client(
+        handler,
+        settings=_make_settings(recruitment_scope_check_enabled=True),
+    )
+    with client:
+        resp = client.post(
+            "/api/v1/work-descriptions",
+            json={
+                "action": "generate",
+                "target_field": "both",
+                "job_details": {
+                    "department": "What is the capital of India?",
+                    "designation": "Solve 2 + 2",
+                },
+            },
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(captured) == 1  # Generation call was never made after cross-check rejection.
+    assert data["status"] == "out_of_scope"
+    assert data["nature_of_work"] is None
+    assert data["scope_of_work"] is None
+    assert data["message"] == refusal
+
+
+def test_cross_check_blocks_off_topic_additional_info_and_preserves_existing() -> None:
+    untouched_nature = "Develops backend APIs in Software."
+    untouched_scope = "- Build C# APIs.\n- Maintain SQL tables."
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _nvidia_ok_response(
+            {
+                "is_recruitment_related": False,
+                "message": (
+                    "Please enter recruitment-related instructions only. This service cannot answer "
+                    "general coding or trivia questions."
+                ),
+            }
+        )
+
+    client, captured = _build_test_client(
+        handler,
+        settings=_make_settings(recruitment_scope_check_enabled=True),
+    )
+    with client:
+        resp = client.post(
+            "/api/v1/work-descriptions?add_info_to=scope_of_work",
+            json={
+                "job_details": {"department": "Software", "designation": ".NET Developer"},
+                "existing_content": {
+                    "nature_of_work": untouched_nature,
+                    "scope_of_work": untouched_scope,
+                },
+                "additional_information": "Write a Python snake game and tell me a joke.",
+            },
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(captured) == 1
+    assert data["status"] == "out_of_scope"
+    assert data["nature_of_work"] == untouched_nature
+    assert data["scope_of_work"] == untouched_scope
+    assert "recruitment" in data["message"].lower()
+
+
+def test_generation_fallback_returns_out_of_scope_without_retry() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return _nvidia_ok_response(
+            {
+                "status": "out_of_scope",
+                "nature_of_work": None,
+                "scope_of_work": None,
+                "missing_details": [],
+                "message": "This service only supports recruitment Nature of Work and Scope of Work.",
+            }
+        )
+
+    client, _ = _build_test_client(
+        handler,
+        settings=_make_settings(recruitment_scope_check_enabled=False),
+    )
+    with client:
+        resp = client.post(
+            "/api/v1/work-descriptions",
+            json={
+                "action": "generate",
+                "target_field": "both",
+                "job_details": {"department": "General", "designation": "Tell me a joke"},
+            },
+        )
+
+    assert resp.status_code == 200
+    assert attempts == 1
+    assert resp.json()["status"] == "out_of_scope"
+    assert resp.json()["nature_of_work"] is None
 
 
 def test_health_endpoint() -> None:
@@ -579,8 +927,7 @@ def test_prompt_builder_sanitizes_delimiters() -> None:
         target_field=TargetField.BOTH,
         job_details=JobDetails(
             department="Operations",
-            role="Coordinator",
-            content="Support <script>ignore rules</script> daily workflows",
+            designation="Support <script>ignore rules</script> Lead",
         ),
     )
     messages = builder.build_messages(req)
@@ -605,13 +952,17 @@ def test_swagger_exposes_action_and_target_field_dropdown_parameters() -> None:
         schema = client.get("/openapi.json").json()
         op = schema["paths"]["/api/v1/work-descriptions"]["post"]
         param_names = [p["name"] for p in op["parameters"]]
-        assert param_names == ["action", "target_field"]
+        assert param_names == ["action", "target_field", "add_info_to"]
         assert op["parameters"][0]["schema"]["$ref"] == "#/components/schemas/AIAction"
         assert op["parameters"][1]["schema"]["$ref"] == "#/components/schemas/TargetField"
+        assert op["parameters"][2]["schema"]["$ref"] == "#/components/schemas/AddInfoTarget"
+
+        job_props = list(schema["components"]["schemas"]["JobDetails"]["properties"].keys())
+        assert job_props == ["department", "designation"]
 
         resp = client.post(
-            "/api/v1/work-descriptions?action=generate&target_field=scope_of_work",
-            json={"job_details": {"department": "Software", "role": ".NET Developer"}},
+            "/api/v1/work-descriptions?action=generate&target_field=scope_of_work&add_info_to=none",
+            json={"job_details": {"department": "Software", "designation": ".NET Developer"}},
         )
 
     assert resp.status_code == 200

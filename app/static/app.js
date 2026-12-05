@@ -4,13 +4,12 @@
   const API_ENDPOINT = "/api/v1/work-descriptions";
 
   const departmentInput = document.getElementById("department");
-  const roleInput = document.getElementById("role");
-  const experienceInput = document.getElementById("experience");
-  const contentInput = document.getElementById("content");
+  const designationInput = document.getElementById("designation");
   const actionSelect = document.getElementById("actionSelect");
   const targetSelect = document.getElementById("targetSelect");
-  const customRow = document.getElementById("customRow");
-  const customInput = document.getElementById("customInstructions");
+  const addInfoSelect = document.getElementById("addInfoSelect");
+  const additionalInfoRow = document.getElementById("additionalInfoRow");
+  const additionalInfoInput = document.getElementById("additionalInformation");
   const generateBtn = document.getElementById("generateBtn");
   const natureTextarea = document.getElementById("natureOfWork");
   const scopeTextarea = document.getElementById("scopeOfWork");
@@ -19,9 +18,15 @@
 
   let isBusy = false;
 
-  function syncCustomInstructionsVisibility() {
-    const isCustom = actionSelect.value === "custom_instructions";
-    customRow.hidden = !isCustom;
+  function syncAdditionalInfoVisibility() {
+    const isOtherRole =
+      departmentInput.value.trim().toLowerCase() === "other" ||
+      designationInput.value.trim().toLowerCase() === "other";
+    const needsExtraBox =
+      addInfoSelect.value !== "none" ||
+      actionSelect.value === "custom_instructions" ||
+      isOtherRole;
+    additionalInfoRow.hidden = !needsExtraBox;
   }
 
   function showStatus(kind, message) {
@@ -43,31 +48,45 @@
 
   function buildPayload() {
     const action = actionSelect.value;
+    const addInfoTo = addInfoSelect.value;
+    const useExtraInfo = !additionalInfoRow.hidden;
+
     return {
       action,
       target_field: targetSelect.value,
+      add_info_to: addInfoTo,
       job_details: {
         department: departmentInput.value.trim() || null,
-        role: roleInput.value.trim() || null,
-        experience: experienceInput.value.trim() || null,
-        content: contentInput.value.trim() || null,
+        designation: designationInput.value.trim() || null,
       },
       existing_content: {
         nature_of_work: natureTextarea.value.trim() || null,
         scope_of_work: scopeTextarea.value.trim() || null,
       },
-      custom_instructions:
-        action === "custom_instructions" ? customInput.value.trim() || null : null,
+      additional_information: useExtraInfo
+        ? additionalInfoInput.value.trim() || null
+        : null,
     };
   }
 
   function validatePayload(payload) {
     const details = payload.job_details;
-    if (!details.department && !details.role && !details.content) {
-      return "Please enter a Department or Role.";
+    const hasExisting = Boolean(
+      payload.existing_content.nature_of_work || payload.existing_content.scope_of_work
+    );
+    if (
+      !details.department &&
+      !details.designation &&
+      !payload.additional_information &&
+      !hasExisting
+    ) {
+      return "Please enter a Department or Designation.";
     }
-    if (payload.action === "regenerate" && payload.target_field === "both") {
-      return "Select either Nature of Work or Scope of Work in the Field dropdown to regenerate.";
+    if (payload.add_info_to !== "none") {
+      if (!payload.additional_information || payload.additional_information.length < 3) {
+        return "Enter the additional information to add or modify.";
+      }
+      return null;
     }
     if (payload.action === "elaborate" || payload.action === "improve") {
       const needNature =
@@ -83,7 +102,7 @@
     }
     if (
       payload.action === "custom_instructions" &&
-      (!payload.custom_instructions || payload.custom_instructions.length < 3)
+      (!payload.additional_information || payload.additional_information.length < 3)
     ) {
       return "Enter custom instructions first.";
     }
@@ -118,8 +137,8 @@
         return;
       }
 
-      if (data.status === "needs_more_info") {
-        showStatus("info", data.message);
+      if (data.status === "needs_more_info" || data.status === "out_of_scope") {
+        showStatus(data.status === "out_of_scope" ? "error" : "info", data.message);
         return;
       }
 
@@ -137,8 +156,11 @@
     }
   }
 
-  // Only toggle UI visibility on dropdown change; never call API automatically.
-  actionSelect.addEventListener("change", syncCustomInstructionsVisibility);
+  // Only toggle input visibility on dropdown/Other changes; API runs strictly on Generate click.
+  departmentInput.addEventListener("input", syncAdditionalInfoVisibility);
+  designationInput.addEventListener("input", syncAdditionalInfoVisibility);
+  actionSelect.addEventListener("change", syncAdditionalInfoVisibility);
+  addInfoSelect.addEventListener("change", syncAdditionalInfoVisibility);
   generateBtn.addEventListener("click", handleGenerateClick);
 
   copyButtons.forEach((btn) => {
@@ -160,5 +182,5 @@
     });
   });
 
-  syncCustomInstructionsVisibility();
+  syncAdditionalInfoVisibility();
 })();

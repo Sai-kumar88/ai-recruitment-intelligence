@@ -21,6 +21,13 @@ from app.services.prompt_builder import PromptBuilder
 
 logger = logging.getLogger(__name__)
 
+_DEFAULT_OUT_OF_SCOPE_MESSAGE = (
+    "This assistant is dedicated exclusively to recruitment job descriptions. "
+    "I cannot answer unrelated or general questions—please provide a valid job "
+    "Department, Designation, or recruitment-related update for Nature of Work "
+    "and Scope of Work."
+)
+
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _LEADING_BULLET_RE = re.compile(r"^(?:[-*•]+|\d+[.)])\s*")
@@ -187,22 +194,40 @@ class WorkDescriptionGenerator:
 
     async def process(self, request: WorkDescriptionRequest) -> WorkDescriptionResponse:
         """Execute an AI work description action and return a reviewable structured response."""
+        effective_action = request.effective_action()
+        effective_target = request.effective_target_field()
+
         missing_precheck = self._check_essential_context(request)
         if missing_precheck:
+            missing_msg = (
+                "When using 'Other', please also provide a Designation or Additional Information describing the role."
+                if missing_precheck == ["designation or additional_information"]
+                else "Please provide a department or designation."
+            )
             return WorkDescriptionResponse(
                 status=ResponseStatus.NEEDS_MORE_INFO,
-                action=request.action,
-                target_field=request.target_field,
+                action=effective_action,
+                target_field=effective_target,
                 nature_of_work=request.existing_content.nature_of_work,
                 scope_of_work=request.existing_content.scope_of_work,
                 missing_details=missing_precheck,
-                message="Please provide at least a department, role, or brief work details.",
+                message=missing_msg,
                 requires_approval=True,
                 model=self._settings.nvidia_model_name,
             )
 
+        if self._settings.recruitment_scope_check_enabled:
+            is_recruitment, check_message = await self._verify_recruitment_scope(request)
+            if not is_recruitment:
+                logger.info(
+                    "Rejected non-recruitment request action=%s target_field=%s",
+                    effective_action.value,
+                    effective_target.value,
+                )
+                return self._build_out_of_scope_response(request, check_message)
+
         messages = self._prompt_builder.build_messages(request)
-        temperature = self._resolve_temperature(request.action)
+        temperature = self._resolve_temperature(effective_action)
         raw_text = await self._call_nvidia_chat_completion(
             system_prompt=messages.system,
             user_prompt=messages.user,
@@ -211,12 +236,14 @@ class WorkDescriptionGenerator:
         parsed = _extract_json_payload(raw_text)
         result = self._build_validated_response(request=request, parsed=parsed)
 
-        # If the user gave role/department input and the model still asked questions, retry once to generate directly.
-        if result.status == ResponseStatus.NEEDS_MORE_INFO and request.job_details.has_any_role_input():
+        # If the user gave valid recruitment context and the model still asked questions, retry once directly.
+        if result.status == ResponseStatus.NEEDS_MORE_INFO and (
+            request.job_details.has_any_role_input() or request.additional_information
+        ):
             retry_prompt = (
                 f"{messages.user}\n\n"
-                "IMPORTANT: Do NOT ask questions. Generate the requested field(s) directly "
-                "using the provided department/role details."
+                "IMPORTANT: Do NOT ask questions. Generate or modify the requested field(s) directly "
+                "using the provided department, designation, and additional information."
             )
             retry_raw = await self._call_nvidia_chat_completion(
                 system_prompt=messages.system,
@@ -228,28 +255,97 @@ class WorkDescriptionGenerator:
 
         return result
 
+    async def _verify_recruitment_scope(self, request: WorkDescriptionRequest) -> tuple[bool, str]:
+        """Cross-check inputs with the AI model to ensure the request is strictly recruitment-related."""
+        check_messages = self._prompt_builder.build_cross_check_messages(request)
+        raw_check = await self._call_nvidia_chat_completion(
+            system_prompt=check_messages.system,
+            user_prompt=check_messages.user,
+            temperature=0.0,
+            max_tokens=self._settings.nvidia_scope_check_max_tokens,
+        )
+        parsed = _extract_json_payload(raw_check)
+        raw_flag = parsed.get("is_recruitment_related")
+        if isinstance(raw_flag, bool):
+            is_recruitment = raw_flag
+        elif isinstance(raw_flag, str):
+            is_recruitment = raw_flag.strip().lower() == "true"
+        else:
+            raise AIResponseFormatError("Cross-check response missing 'is_recruitment_related' flag.")
+
+        message = _optional_clean_str(parsed.get("message")) or _DEFAULT_OUT_OF_SCOPE_MESSAGE
+        return is_recruitment, message
+
+    def _build_out_of_scope_response(
+        self,
+        request: WorkDescriptionRequest,
+        message: Optional[str],
+    ) -> WorkDescriptionResponse:
+        """Build a standardized refusal payload without answering unrelated questions."""
+        return WorkDescriptionResponse(
+            status=ResponseStatus.OUT_OF_SCOPE,
+            action=request.effective_action(),
+            target_field=request.effective_target_field(),
+            nature_of_work=request.existing_content.nature_of_work,
+            scope_of_work=request.existing_content.scope_of_work,
+            missing_details=[],
+            message=_optional_clean_str(message) or _DEFAULT_OUT_OF_SCOPE_MESSAGE,
+            requires_approval=True,
+            model=self._settings.nvidia_model_name,
+        )
+
     def _check_essential_context(self, request: WorkDescriptionRequest) -> list[str]:
-        """Verify at least one role, department, or content field exists before calling AI."""
-        if request.action in (AIAction.ELABORATE, AIAction.IMPROVE):
+        """Verify at least department, designation, or existing/additional context is present."""
+        effective_action = request.effective_action()
+        effective_target = request.effective_target_field()
+
+        if effective_action in (AIAction.ELABORATE, AIAction.IMPROVE):
             return []
 
-        if request.action == AIAction.REGENERATE:
-            target = request.target_field
+        if effective_action == AIAction.REGENERATE:
             has_selected_existing = (
-                target == TargetField.NATURE_OF_WORK and bool(request.existing_content.nature_of_work)
-            ) or (
-                target == TargetField.SCOPE_OF_WORK and bool(request.existing_content.scope_of_work)
+                (
+                    effective_target == TargetField.NATURE_OF_WORK
+                    and bool(request.existing_content.nature_of_work)
+                )
+                or (
+                    effective_target == TargetField.SCOPE_OF_WORK
+                    and bool(request.existing_content.scope_of_work)
+                )
+                or (
+                    effective_target == TargetField.BOTH
+                    and bool(
+                        request.existing_content.nature_of_work
+                        or request.existing_content.scope_of_work
+                    )
+                )
             )
             if has_selected_existing:
                 return []
 
-        if request.action == AIAction.CUSTOM_INSTRUCTIONS and request.custom_instructions:
+        if request.additional_information:
             return []
+
+        dept_is_other = (request.job_details.department or "").strip().lower() == "other"
+        desig_is_other = (request.job_details.designation or "").strip().lower() == "other"
+        has_existing_any = bool(
+            request.existing_content.nature_of_work or request.existing_content.scope_of_work
+        )
+
+        if dept_is_other or desig_is_other:
+            has_other_side = (
+                bool(request.job_details.designation and not desig_is_other)
+                or bool(request.job_details.department and not dept_is_other)
+                or has_existing_any
+            )
+            if has_other_side:
+                return []
+            return ["designation or additional_information"]
 
         if request.job_details.has_any_role_input():
             return []
 
-        return ["department", "role"]
+        return ["department", "designation"]
 
     def _resolve_temperature(self, action: AIAction) -> float:
         base = self._settings.nvidia_temperature
@@ -264,6 +360,7 @@ class WorkDescriptionGenerator:
         system_prompt: str,
         user_prompt: str,
         temperature: float,
+        max_tokens: Optional[int] = None,
     ) -> str:
         """Send an async chat completion request to NVIDIA NIM API."""
         api_key = self._settings.get_nvidia_api_key()
@@ -275,7 +372,7 @@ class WorkDescriptionGenerator:
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": temperature,
-            "max_tokens": self._settings.nvidia_max_tokens,
+            "max_tokens": max_tokens or self._settings.nvidia_max_tokens,
             "chat_template_kwargs": {
                 "enable_thinking": self._settings.nvidia_enable_thinking
             },
@@ -392,22 +489,31 @@ class WorkDescriptionGenerator:
         parsed: dict[str, Any],
     ) -> WorkDescriptionResponse:
         """Enforce response contract, field isolation, and anti-duplication."""
+        effective_action = request.effective_action()
+        effective_target = request.effective_target_field()
+
         raw_status = str(parsed.get("status", "")).strip().lower()
+        if raw_status == ResponseStatus.OUT_OF_SCOPE.value:
+            return self._build_out_of_scope_response(
+                request,
+                _optional_clean_str(parsed.get("message")),
+            )
+
         if raw_status == ResponseStatus.NEEDS_MORE_INFO.value:
             raw_missing = parsed.get("missing_details") or []
             if not isinstance(raw_missing, list):
                 raw_missing = [str(raw_missing)]
             missing_details = [str(item).strip() for item in raw_missing if str(item).strip()]
             message = _optional_clean_str(parsed.get("message")) or (
-                "Please share a department or role to generate descriptions."
+                "Please share a department or designation to generate descriptions."
             )
             return WorkDescriptionResponse(
                 status=ResponseStatus.NEEDS_MORE_INFO,
-                action=request.action,
-                target_field=request.target_field,
+                action=effective_action,
+                target_field=effective_target,
                 nature_of_work=request.existing_content.nature_of_work,
                 scope_of_work=request.existing_content.scope_of_work,
-                missing_details=missing_details or ["department or role"],
+                missing_details=missing_details or ["department or designation"],
                 message=message,
                 requires_approval=True,
                 model=self._settings.nvidia_model_name,
@@ -417,7 +523,7 @@ class WorkDescriptionGenerator:
             raise AIResponseFormatError("AI response contained an unrecognized status value.")
 
         nature_value, scope_value = self._finalize_work_fields(
-            target_field=request.target_field,
+            target_field=effective_target,
             existing_content=request.existing_content,
             parsed=parsed,
         )
@@ -426,8 +532,8 @@ class WorkDescriptionGenerator:
         )
         return WorkDescriptionResponse(
             status=ResponseStatus.SUCCESS,
-            action=request.action,
-            target_field=request.target_field,
+            action=effective_action,
+            target_field=effective_target,
             nature_of_work=nature_value,
             scope_of_work=scope_value,
             missing_details=[],

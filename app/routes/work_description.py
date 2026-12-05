@@ -1,4 +1,4 @@
-"""FastAPI route for Work Description generation and updates."""
+"""FastAPI route for Work Description generation and modification."""
 
 import logging
 
@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.config import Settings, get_settings
 from app.schemas import (
+    AddInfoTarget,
     AIAction,
     ErrorResponse,
     TargetField,
@@ -46,7 +47,7 @@ def get_work_description_generator(
     "",
     response_model=WorkDescriptionResponse,
     status_code=status.HTTP_200_OK,
-    summary="Generate or update Nature of Work and Scope of Work",
+    summary="Generate or modify Nature of Work and Scope of Work",
     responses={
         422: {"model": ErrorResponse, "description": "Request validation failed"},
         500: {"model": ErrorResponse, "description": "Server configuration or unexpected error"},
@@ -60,15 +61,19 @@ async def process_work_description(
     payload: WorkDescriptionBody,
     action: AIAction = Query(
         default=AIAction.GENERATE,
-        description="Choose AI action: generate, regenerate, elaborate, improve, or custom_instructions.",
+        description="Action: generate, regenerate, elaborate, improve, or custom_instructions.",
     ),
     target_field: TargetField = Query(
         default=TargetField.BOTH,
-        description="Choose target field: both, nature_of_work, or scope_of_work.",
+        description="Target field: both, nature_of_work, or scope_of_work.",
+    ),
+    add_info_to: AddInfoTarget = Query(
+        default=AddInfoTarget.NONE,
+        description="Add extra information and modify: none, nature_of_work, scope_of_work, or both.",
     ),
     generator: WorkDescriptionGenerator = Depends(get_work_description_generator),
 ) -> WorkDescriptionResponse:
-    """Process a work description action and return review-ready JSON."""
+    """Process a work description request and return review-ready JSON."""
     effective_action = (
         action
         if "action" in request.query_params or payload.action is None
@@ -79,14 +84,21 @@ async def process_work_description(
         if "target_field" in request.query_params or payload.target_field is None
         else payload.target_field
     )
+    effective_add_info_to = (
+        add_info_to
+        if "add_info_to" in request.query_params or payload.add_info_to is None
+        else payload.add_info_to
+    )
+    extra_info = payload.additional_information or payload.custom_instructions
 
     try:
         validated_request = WorkDescriptionRequest(
             action=effective_action,
             target_field=effective_target,
+            add_info_to=effective_add_info_to,
             job_details=payload.job_details,
             existing_content=payload.existing_content,
-            custom_instructions=payload.custom_instructions,
+            additional_information=extra_info,
         )
     except ValidationError as exc:
         first_error = exc.errors()[0] if exc.errors() else {}
@@ -97,111 +109,16 @@ async def process_work_description(
         ) from exc
 
     logger.info(
-        "Processing request action=%s target_field=%s",
-        validated_request.action.value,
-        validated_request.target_field.value,
+        "Processing request action=%s target_field=%s add_info_to=%s",
+        validated_request.effective_action().value,
+        validated_request.effective_target_field().value,
+        validated_request.add_info_to.value,
     )
     response = await generator.process(validated_request)
     logger.info(
         "Completed request action=%s target_field=%s status=%s",
-        validated_request.action.value,
-        validated_request.target_field.value,
+        response.action.value,
+        response.target_field.value,
         response.status.value,
     )
     return response
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
