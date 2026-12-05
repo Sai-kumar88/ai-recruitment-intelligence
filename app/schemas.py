@@ -3,7 +3,7 @@
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 
@@ -80,6 +80,21 @@ class ExistingContent(BaseModel):
 
 class WorkDescriptionBody(BaseModel):
     """Swagger request body with department/designation, optional draft, and additional info."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "job_details": {
+                    "department": "Software",
+                    "designation": ".NET Developer",
+                },
+                "existing_content": {
+                    "nature_of_work": "",
+                    "scope_of_work": "",
+                },
+            }
+        }
+    )
 
     job_details: JobDetails
     existing_content: ExistingContent = Field(default_factory=ExistingContent)

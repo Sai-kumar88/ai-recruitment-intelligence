@@ -947,27 +947,34 @@ def test_swagger_exposes_action_and_target_field_dropdown_parameters() -> None:
             }
         )
 
-    client, _ = _build_test_client(handler)
+    client, captured = _build_test_client(handler)
     with client:
         schema = client.get("/openapi.json").json()
         op = schema["paths"]["/api/v1/work-descriptions"]["post"]
         param_names = [p["name"] for p in op["parameters"]]
-        assert param_names == ["action", "target_field", "add_info_to"]
+        assert param_names == [
+            "action",
+            "target_field",
+            "add_info_to",
+            "additional_information",
+        ]
         assert op["parameters"][0]["schema"]["$ref"] == "#/components/schemas/AIAction"
         assert op["parameters"][1]["schema"]["$ref"] == "#/components/schemas/TargetField"
         assert op["parameters"][2]["schema"]["$ref"] == "#/components/schemas/AddInfoTarget"
+        assert op["parameters"][3]["schema"]["type"] == "string"
 
         job_props = list(schema["components"]["schemas"]["JobDetails"]["properties"].keys())
         assert job_props == ["department", "designation"]
 
         resp = client.post(
-            "/api/v1/work-descriptions?action=generate&target_field=scope_of_work&add_info_to=none",
+            "/api/v1/work-descriptions?action=generate&target_field=scope_of_work&add_info_to=scope_of_work&additional_information=Add%20unit%20testing",
             json={"job_details": {"department": "Software", "designation": ".NET Developer"}},
         )
 
     assert resp.status_code == 200
     assert resp.json()["nature_of_work"] is None
     assert "C#" in resp.json()["scope_of_work"]
+    assert "Add unit testing" in captured[0]["messages"][1]["content"]
 
 
 def test_cors_headers_for_allowed_and_disallowed_origins(monkeypatch) -> None:

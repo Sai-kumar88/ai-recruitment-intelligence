@@ -71,6 +71,11 @@ async def process_work_description(
         default=AddInfoTarget.NONE,
         description="Add extra information and modify: none, nature_of_work, scope_of_work, or both.",
     ),
+    additional_information: str = Query(
+        default="",
+        max_length=2000,
+        description="Input box to add extra information, custom instructions, or grammar fixes for the selected field(s).",
+    ),
     generator: WorkDescriptionGenerator = Depends(get_work_description_generator),
 ) -> WorkDescriptionResponse:
     """Process a work description request and return review-ready JSON."""
@@ -89,7 +94,12 @@ async def process_work_description(
         if "add_info_to" in request.query_params or payload.add_info_to is None
         else payload.add_info_to
     )
-    extra_info = payload.additional_information or payload.custom_instructions
+    cleaned_query_extra = additional_information.strip() or None
+    extra_info = (
+        cleaned_query_extra
+        if cleaned_query_extra is not None
+        else (payload.additional_information or payload.custom_instructions)
+    )
 
     try:
         validated_request = WorkDescriptionRequest(
