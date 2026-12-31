@@ -104,6 +104,13 @@ class WorkDescriptionBody(BaseModel):
     add_info_to: SkipJsonSchema[Optional[AddInfoTarget]] = None
     custom_instructions: SkipJsonSchema[Optional[str]] = None
 
+    @field_validator("action", mode="before")
+    @classmethod
+    def normalize_action_alias(cls, value):
+        if isinstance(value, str) and value.strip().lower() == "other":
+            return AIAction.CUSTOM_INSTRUCTIONS.value
+        return value
+
     @field_validator("additional_information", "custom_instructions")
     @classmethod
     def clean_notes(cls, value: Optional[str]) -> Optional[str]:
@@ -119,6 +126,13 @@ class WorkDescriptionRequest(BaseModel):
     job_details: JobDetails
     existing_content: ExistingContent = Field(default_factory=ExistingContent)
     additional_information: Optional[str] = Field(default=None, max_length=2000)
+
+    @field_validator("action", mode="before")
+    @classmethod
+    def normalize_action_alias(cls, value):
+        if isinstance(value, str) and value.strip().lower() == "other":
+            return AIAction.CUSTOM_INSTRUCTIONS.value
+        return value
 
     @field_validator("additional_information")
     @classmethod
@@ -157,8 +171,20 @@ class WorkDescriptionRequest(BaseModel):
         return self.target_field
 
     def effective_action(self) -> AIAction:
-        """Return the AI action, switching to custom_instructions when add_info_to is selected."""
+        """Return the AI action, switching to custom_instructions when add_info_to or Other+notes append applies."""
         if self.add_info_to != AddInfoTarget.NONE:
+            return AIAction.CUSTOM_INSTRUCTIONS
+        has_existing = bool(
+            self.existing_content.nature_of_work or self.existing_content.scope_of_work
+        )
+        dept_is_other = (self.job_details.department or "").strip().lower() == "other"
+        desig_is_other = (self.job_details.designation or "").strip().lower() == "other"
+        if (
+            self.action == AIAction.GENERATE
+            and has_existing
+            and self.additional_information
+            and (dept_is_other or desig_is_other)
+        ):
             return AIAction.CUSTOM_INSTRUCTIONS
         return self.action
 

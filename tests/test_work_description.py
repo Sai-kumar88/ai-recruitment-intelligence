@@ -428,6 +428,47 @@ def test_add_info_to_dropdown_modifies_selected_field_only() -> None:
     assert "Add unit testing and deployment support." in captured[0]["messages"][1]["content"]
 
 
+def test_add_info_or_other_appends_without_replacing_existing_content() -> None:
+    existing_nature = "Develops C# APIs in the Software department."
+    existing_scope = "- Build C# REST APIs.\n- Maintain SQL Server databases."
+
+    # Even if AI only returns the newly added bullet (dropping existing bullets),
+    # backend deterministically preserves all existing bullets and appends the new one.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _nvidia_ok_response(
+            {
+                "status": "success",
+                "nature_of_work": None,
+                "scope_of_work": "- Manage Docker deployments and mentor junior developers.",
+                "missing_details": [],
+                "message": "Appended new point to Scope of Work.",
+            }
+        )
+
+    client, _ = _build_test_client(handler)
+    with client:
+        resp = client.post(
+            "/api/v1/work-descriptions",
+            json={
+                "action": "other",
+                "target_field": "scope_of_work",
+                "job_details": {"department": "Software", "designation": ".NET Developer"},
+                "existing_content": {
+                    "nature_of_work": existing_nature,
+                    "scope_of_work": existing_scope,
+                },
+                "additional_information": "also manage docker deploymnt and mentor junior devloper",
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["action"] == "custom_instructions"
+    assert body["nature_of_work"] == existing_nature
+    assert body["scope_of_work"].startswith(existing_scope)
+    assert "Manage Docker deployments and mentor junior developers." in body["scope_of_work"]
+
+
 def test_custom_instructions_requires_non_empty_instructions() -> None:
     client, _ = _build_test_client(lambda _: httpx.Response(200))
     with client:
@@ -524,6 +565,61 @@ def test_empty_job_details_returns_needs_more_info_without_ai_call() -> None:
     body = resp.json()
     assert body["status"] == "needs_more_info"
     assert called is False
+
+
+def test_regenerate_retries_if_output_mirrors_existing_content() -> None:
+    attempts = 0
+    old_nature = "Develops and maintains reliable backend APIs for the Software team."
+    old_scope = "- Build backend REST services.\n- Write integration tests."
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return _nvidia_ok_response(
+                {
+                    "status": "success",
+                    "nature_of_work": old_nature,
+                    "scope_of_work": old_scope,
+                    "missing_details": [],
+                    "message": "Regenerated.",
+                }
+            )
+        return _nvidia_ok_response(
+            {
+                "status": "success",
+                "nature_of_work": (
+                    "Focused on end-to-end server engineering, this role delivers resilient "
+                    "data pipelines and web services across enterprise releases."
+                ),
+                "scope_of_work": (
+                    "- Architect modular API endpoints for core business workflows.\n"
+                    "- Automate test coverage and monitor production latency."
+                ),
+                "missing_details": [],
+                "message": "Regenerated cleanly.",
+            }
+        )
+
+    client, _ = _build_test_client(handler)
+    with client:
+        resp = client.post(
+            "/api/v1/work-descriptions",
+            json={
+                "action": "regenerate",
+                "target_field": "both",
+                "job_details": _sample_job_details(),
+                "existing_content": {
+                    "nature_of_work": old_nature,
+                    "scope_of_work": old_scope,
+                },
+            },
+        )
+
+    assert resp.status_code == 200
+    assert attempts == 2
+    assert resp.json()["nature_of_work"] != old_nature
+    assert resp.json()["scope_of_work"] != old_scope
 
 
 def test_retries_if_model_asks_questions_when_department_and_designation_given() -> None:

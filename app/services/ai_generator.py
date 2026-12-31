@@ -63,6 +63,69 @@ def _normalize_sentence(sentence: str) -> str:
     return re.sub(r"\s+", " ", alnum_only).strip()
 
 
+def _is_too_similar_for_regenerate(old_text: str, new_text: str) -> bool:
+    """Detect when a regenerated response only tweaks a couple words instead of rewriting freshly."""
+    old_words = _normalize_sentence(old_text).split()
+    new_words = _normalize_sentence(new_text).split()
+    if not old_words or not new_words:
+        return False
+    if old_words[:5] == new_words[:5]:
+        return True
+    old_set, new_set = set(old_words), set(new_words)
+    overlap = len(old_set & new_set) / max(len(old_set | new_set), 1)
+    return overlap > 0.72
+
+
+def _word_overlap_ratio(first: str, second: str) -> float:
+    """Compute Jaccard word overlap between two normalized segments."""
+    w1 = set(_normalize_sentence(first).split())
+    w2 = set(_normalize_sentence(second).split())
+    if not w1 or not w2:
+        return 0.0
+    return len(w1 & w2) / max(len(w1 | w2), 1)
+
+
+def _append_preserving_existing(
+    existing_text: str,
+    generated_text: str,
+    is_scope: bool,
+) -> str:
+    """Preserve previously generated content intact and append only newly added points."""
+    existing_clean = existing_text.strip()
+    generated_clean = generated_text.strip()
+    if not existing_clean:
+        return generated_clean
+    if not generated_clean:
+        return existing_clean
+    if generated_clean.startswith(existing_clean):
+        return generated_clean
+
+    old_segments = _split_segments(existing_clean)
+    new_segments = _split_segments(generated_clean)
+    old_norms = {_normalize_sentence(seg) for seg in old_segments if _normalize_sentence(seg)}
+
+    added_segments: list[str] = []
+    seen_added: set[str] = set()
+    for seg in new_segments:
+        norm = _normalize_sentence(seg)
+        if not norm or norm in old_norms or norm in seen_added:
+            continue
+        if any(_word_overlap_ratio(seg, old_seg) >= 0.55 for old_seg in old_segments):
+            continue
+        if is_scope and not _LEADING_BULLET_RE.match(seg):
+            if seg.endswith(":"):
+                continue
+            seg = f"- {seg}"
+        seen_added.add(norm)
+        added_segments.append(seg)
+
+    if not added_segments:
+        return existing_clean
+
+    separator = "\n" if is_scope else "\n\n"
+    return f"{existing_clean}{separator}{separator.join(added_segments)}"
+
+
 def _split_segments(text: str) -> list[str]:
     """Split text into sentence/line segments while preserving bullet lines."""
     segments: list[str] = []
@@ -253,7 +316,85 @@ class WorkDescriptionGenerator:
             retry_parsed = _extract_json_payload(retry_raw)
             result = self._build_validated_response(request=request, parsed=retry_parsed)
 
+        # If action requires rewriting/expanding/modifying existing text but the model copied it, retry cleanly.
+        retry_reason = self._check_action_change_needed(request, result)
+        if retry_reason:
+            logger.info(
+                "Retrying action=%s target_field=%s because output needed stronger change (%s)",
+                effective_action.value,
+                effective_target.value,
+                retry_reason,
+            )
+            if effective_action == AIAction.CUSTOM_INSTRUCTIONS:
+                correction_tail = (
+                    "Keep all existing paragraphs and bullets in <existing_content> intact and APPEND "
+                    "new grammar-corrected sentence(s) / '- ' bullet(s) reflecting <additional_information>."
+                )
+            elif effective_action == AIAction.REGENERATE:
+                correction_tail = (
+                    "Start 'nature_of_work' with a fresh purpose-led phrase (e.g., 'Focused on...', "
+                    "'Driving...', or 'Operating within...') instead of starting with the Designation name, "
+                    "and rewrite all bullets using new active verbs and distinct phrasing specific to the role."
+                )
+            else:
+                correction_tail = (
+                    "Substantially expand or improve <existing_content> using fresh, clear phrasing "
+                    "specific to the Designation in <role_details>."
+                )
+            change_prompt = f"{messages.user}\n\nCRITICAL CORRECTION: {retry_reason} {correction_tail}"
+            retry_raw = await self._call_nvidia_chat_completion(
+                system_prompt=messages.system,
+                user_prompt=change_prompt,
+                temperature=0.9 if effective_action == AIAction.REGENERATE else 0.7,
+            )
+            retry_parsed = _extract_json_payload(retry_raw)
+            result = self._build_validated_response(request=request, parsed=retry_parsed)
+
         return result
+
+    def _check_action_change_needed(
+        self,
+        request: WorkDescriptionRequest,
+        result: WorkDescriptionResponse,
+    ) -> Optional[str]:
+        """Return a correction reason if regenerate/elaborate/improve copied existing text without changing it."""
+        if result.status != ResponseStatus.SUCCESS:
+            return None
+
+        action = request.effective_action()
+        if action not in (
+            AIAction.REGENERATE,
+            AIAction.ELABORATE,
+            AIAction.IMPROVE,
+            AIAction.CUSTOM_INSTRUCTIONS,
+        ):
+            return None
+
+        target = request.effective_target_field()
+        checks: list[tuple[str, Optional[str], Optional[str]]] = []
+        if target in (TargetField.NATURE_OF_WORK, TargetField.BOTH):
+            checks.append(("nature_of_work", request.existing_content.nature_of_work, result.nature_of_work))
+        if target in (TargetField.SCOPE_OF_WORK, TargetField.BOTH):
+            checks.append(("scope_of_work", request.existing_content.scope_of_work, result.scope_of_work))
+
+        for field_name, old_val, new_val in checks:
+            if not old_val or not new_val:
+                continue
+            if _normalize_sentence(old_val) == _normalize_sentence(new_val):
+                return f"Your previous '{field_name}' copied <existing_content> almost word-for-word."
+            if action == AIAction.REGENERATE and _is_too_similar_for_regenerate(old_val, new_val):
+                return (
+                    f"Your previous '{field_name}' reused too much wording/opening phrasing from <existing_content>. "
+                    "Start with a totally different opening sentence and fresh structure."
+                )
+            if action == AIAction.ELABORATE:
+                min_growth = 30 if field_name == "nature_of_work" else 40
+                if len(new_val.strip()) <= len(old_val.strip()) + min_growth:
+                    return (
+                        f"Your previous '{field_name}' was not sufficiently elaborated. "
+                        "Add detailed designation-specific points and expand the content noticeably."
+                    )
+        return None
 
     async def _verify_recruitment_scope(self, request: WorkDescriptionRequest) -> tuple[bool, str]:
         """Cross-check inputs with the AI model to ensure the request is strictly recruitment-related."""
@@ -350,9 +491,11 @@ class WorkDescriptionGenerator:
     def _resolve_temperature(self, action: AIAction) -> float:
         base = self._settings.nvidia_temperature
         if action == AIAction.REGENERATE:
-            return min(round(base + 0.25, 2), 0.8)
-        if action == AIAction.IMPROVE:
-            return max(round(base - 0.1, 2), 0.1)
+            return min(round(base + 0.45, 2), 0.9)
+        if action == AIAction.ELABORATE:
+            return min(round(base + 0.15, 2), 0.65)
+        if action in (AIAction.IMPROVE, AIAction.CUSTOM_INSTRUCTIONS):
+            return min(round(base + 0.1, 2), 0.55)
         return base
 
     async def _call_nvidia_chat_completion(
@@ -446,11 +589,12 @@ class WorkDescriptionGenerator:
 
     def _finalize_work_fields(
         self,
+        action: AIAction,
         target_field: TargetField,
         existing_content: ExistingContent,
         parsed: dict[str, Any],
     ) -> tuple[Optional[str], Optional[str]]:
-        """Apply strict field isolation and cross-field sentence deduplication."""
+        """Apply strict field isolation, deduplication, and append-only preservation for custom updates."""
         update_nature = target_field in (TargetField.NATURE_OF_WORK, TargetField.BOTH)
         update_scope = target_field in (TargetField.SCOPE_OF_WORK, TargetField.BOTH)
 
@@ -475,6 +619,20 @@ class WorkDescriptionGenerator:
             scope_of_work=scope_value,
             target_field=target_field,
         )
+
+        if action == AIAction.CUSTOM_INSTRUCTIONS:
+            if update_nature and existing_content.nature_of_work and nature_value:
+                nature_value = _append_preserving_existing(
+                    existing_content.nature_of_work,
+                    nature_value,
+                    is_scope=False,
+                )
+            if update_scope and existing_content.scope_of_work and scope_value:
+                scope_value = _append_preserving_existing(
+                    existing_content.scope_of_work,
+                    scope_value,
+                    is_scope=True,
+                )
 
         if update_nature and not nature_value:
             raise AIResponseFormatError("Generated 'nature_of_work' lacked unique content.")
@@ -523,6 +681,7 @@ class WorkDescriptionGenerator:
             raise AIResponseFormatError("AI response contained an unrecognized status value.")
 
         nature_value, scope_value = self._finalize_work_fields(
+            action=effective_action,
             target_field=effective_target,
             existing_content=request.existing_content,
             parsed=parsed,
